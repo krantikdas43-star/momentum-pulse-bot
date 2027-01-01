@@ -7,7 +7,7 @@ import yfinance as yf
 from datetime import datetime, timedelta, timezone
 
 # ==========================================
-# TOMAR TELEGRAM DETAILS EKHANE BOSAO
+# GITHUB SECRETS THEKE AUTOMATIC READ KORBE
 # ==========================================
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHAT_ID = os.environ["CHAT_ID"]
@@ -15,7 +15,7 @@ CHAT_ID = os.environ["CHAT_ID"]
 # ==========================================
 # ALERT SETTINGS
 # ==========================================
-MIN_MOVE_PERCENT = 1.0      # +1.0% ba tar beshi move korle momentum alert
+MIN_MOVE_PERCENT = 1.0      # Market hours-e +1.0% ba tar beshi move korle alert
 WATCH_WINDOW_MINUTES = 15   # 15 minute dhore monitor korbe
 CHECK_INTERVAL_SECONDS = 60 # Proti 60 second-e check korbe
 
@@ -31,13 +31,20 @@ RSS_FEEDS = {
     "Google News IN": "https://news.google.com/rss/search?q=NSE+OR+BSE+stock+surge+OR+order+win+OR+contract+OR+profit&hl=en-IN&gl=IN&ceid=IN:en",
 }
 
-# Instant Order Alert Keywords (NO 1% check needed)
+# Instant Order Alert Keywords (NO 1% check needed, always instant)
 ORDER_KEYWORDS = [
     "order win", "wins order", "bags order", "secures order", "receives order",
     "received order", "work order", "purchase order", "letter of award", "loa",
     "bags contract", "wins contract", "secures contract", "contract win",
     "new order", "mega order", "order worth", "cr order", "crore order",
     "crore contract", "cr contract", "awarded contract", "awarded order"
+]
+
+# Negative Keywords (Ei shobdo thakle alert pathabe na, jemon order cancel)
+NEGATIVE_KEYWORDS = [
+    "cancel", "cancels", "cancelled", "canceled", "terminates", "terminated",
+    "loses", "lost", "falls", "drops", "slumps", "plunges", "declines",
+    "downgrade", "loss widens", "net loss", "penalty", "fraud"
 ]
 
 # General Positive News Keywords
@@ -71,7 +78,8 @@ STOCK_MAP = {
     "dilip buildcon": "DBL.NS", "thermax": "THERMAX.NS", "cummins": "CUMMINSIND.NS", "siemens": "SIEMENS.NS",
     "abb": "ABB.NS", "cg power": "CGPOWER.NS", "triveni turbine": "TRITURBINE.NS", "mazagon": "MAZDOCK.NS",
     "cochin shipyard": "COCHINSHIP.NS", "garden reach": "GRSE.NS", "paras defence": "PARAS.NS",
-    "data patterns": "DATAPATTNS.NS", "zen tech": "ZENTEC.NS", "kaynes": "KAYNES.NS"
+    "data patterns": "DATAPATTNS.NS", "zen tech": "ZENTEC.NS", "kaynes": "KAYNES.NS",
+    "shakti pumps": "SHAKTIPUMP.NS", "symbiotec": "SYMBIOTEC.NS"
 }
 
 seen_news = set()
@@ -80,8 +88,7 @@ watchlist = {}
 
 def is_market_hours():
     now_ist = datetime.now(IST)
-    # Monday=0, Friday=4, Saturday=5, Sunday=6
-    if now_ist.weekday() > 4:
+    if now_ist.weekday() > 4:  # Sat/Sun
         return False
     market_open = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
     market_close = now_ist.replace(hour=15, minute=30, second=0, microsecond=0)
@@ -121,6 +128,37 @@ def find_stock_symbol(text):
     return None
 
 
+def extract_stock_name(title, symbol):
+    if symbol:
+        return symbol.replace(".NS", "")
+
+    # Remove publisher suffix like " - Business Standard"
+    clean_title = re.split(r"\s+[-|]\s+", title)[0].strip()
+
+    # Pattern 1: "Shakti Pumps shares spike..."
+    m1 = re.search(r"^([A-Z][A-Za-z0-9&.\s]{1,30}?)\s+(?:shares?|stocks?|bags?|wins?|secures?|receives?|jumps?|surges?|rallies?|hits?|gets?|falls?|slips?|soars?|zooms?)\b", clean_title)
+    if m1:
+        return m1.group(1).strip()
+
+    # Pattern 2: "drive Symbiotec Pharma 20% higher..."
+    m2 = re.search(r"\b(?:drive|lift|push|boost|send|help)\s+([A-Z][A-Za-z0-9&.\s]{1,30}?)\s+(?:\d+%|\d+\s+per\s+cent|higher|up|to\s+new)", clean_title)
+    if m2:
+        return m2.group(1).strip()
+
+    # Pattern 3: First 2-3 capitalized words before a comma/colon
+    m3 = re.search(r"^([A-Z][A-Za-z0-9&]+(?:\s+[A-Z][A-Za-z0-9&]+){0,2})[,:]", clean_title)
+    if m3 and len(m3.group(1)) > 2:
+        return m3.group(1).strip()
+
+    # Fallback: First 3 words of headline
+    return " ".join(clean_title.split()[:3])
+
+
+def is_negative_news(text):
+    text_lower = text.lower()
+    return any(kw in text_lower for kw in NEGATIVE_KEYWORDS)
+
+
 def is_order_news(text):
     text_lower = text.lower()
     return any(kw in text_lower for kw in ORDER_KEYWORDS)
@@ -144,17 +182,20 @@ def scan_news():
                     continue
 
                 seen_news.add(title)
+
+                # Skip negative news (like cancelled orders)
+                if is_negative_news(title):
+                    continue
+
                 symbol = find_stock_symbol(title)
-                stock_display = symbol.replace(".NS", "") if symbol else "Check Headline"
+                stock_display = extract_stock_name(title, symbol)
                 short_news = (title[:180] + "...") if len(title) > 180 else title
 
-                # 1. INSTANT ORDER ALERT (Always instant, market open or closed)
+                # 1. INSTANT ORDER ALERT (Always instant, NO 1% wait)
                 if is_order_news(title):
                     msg = (
-                        f"📦 <b>NEW ORDER ALERT</b>\n\n"
-                        f"<b>Stock:</b> {stock_display}\n"
-                        f"<b>News:</b> {short_news}\n"
-                        f"<b>Source:</b> {source}\n"
+                        f"📦 <b>ORDER: {stock_display}</b>\n"
+                        f"{short_news}\n"
                         f"<a href='{link}'>Read More</a>"
                     )
                     send_telegram(msg)
@@ -164,7 +205,7 @@ def scan_news():
                 # 2. POSITIVE NEWS LOGIC
                 if is_positive_news(title):
                     if market_open:
-                        # Trading hours: watch 15 mins for +1.0% move
+                        # Market hours: Watch 15 mins for +1.0% move
                         if symbol and symbol not in watchlist:
                             t0_price = get_live_price(symbol)
                             if t0_price:
@@ -177,12 +218,10 @@ def scan_news():
                                 }
                                 print(f"[WATCHING] {symbol} @ ₹{t0_price:.2f} | {source}: {title}")
                     else:
-                        # After-market / Weekend: Send positive news directly
+                        # After-hours / Weekend: Direct short alert (NO 1% wait)
                         msg = (
-                            f"📰 <b>AFTER-HOURS POSITIVE NEWS</b>\n\n"
-                            f"<b>Stock:</b> {stock_display}\n"
-                            f"<b>News:</b> {short_news}\n"
-                            f"<b>Source:</b> {source}\n"
+                            f"📰 <b>{stock_display}</b>\n"
+                            f"{short_news}\n"
                             f"<a href='{link}'>Read More</a>"
                         )
                         send_telegram(msg)
@@ -216,9 +255,8 @@ def check_watchlist():
             msg = (
                 f"🚀 <b>MOMENTUM ALERT (+{pct_move:.2f}%)</b>\n\n"
                 f"<b>Stock:</b> {clean_sym}\n"
-                f"<b>Source:</b> {data['source']}\n"
                 f"<b>T0 Price:</b> ₹{t0_price:.2f} → <b>Now:</b> ₹{current_price:.2f}\n"
-                f"<b>News:</b> {data['headline']}\n\n"
+                f"<b>News:</b> {data['headline']}\n"
                 f"<a href='{data['link']}'>Read Full News</a>"
             )
             send_telegram(msg)
@@ -232,7 +270,19 @@ def check_watchlist():
 def main():
     mode = "TRADING HOURS (1% Momentum + Orders)" if is_market_hours() else "AFTER-HOURS (Direct Positive News + Orders)"
     print(f"MomentumPulse started in mode: {mode}")
-    send_telegram(f"✅ <b>MomentumPulse Bot Active!</b>\nMode: {mode}")
+
+    # Startup check: Purono news skip kore nebe (no old spam!)
+    for source, url in RSS_FEEDS.items():
+        try:
+            feed = feedparser.parse(url)
+            for entry in feed.entries[:10]:
+                title = entry.get("title", "").strip()
+                if title:
+                    seen_news.add(title)
+        except Exception as e:
+            print(f"Initial load error ({source}): {e}")
+
+    send_telegram(f"✅ <b>MomentumPulse Bot Active!</b>\nMode: {mode}\n(Old news skipped—only fresh alerts from now!)")
 
     while True:
         scan_news()
