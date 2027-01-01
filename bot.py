@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 # TOMAR TELEGRAM DETAILS EKHANE BOSAO
 # ==========================================
 BOT_TOKEN = "9284890751:AAFSa0JpzAvAixGHrRMfFVGQTuakX695ge8"
-CHAT_ID = "T9195921022"
+CHAT_ID = "9195921022"
 
 # ==========================================
 # ALERT SETTINGS
