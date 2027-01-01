@@ -2,14 +2,13 @@ name: Run MomentumPulse Bot
 
 on:
   schedule:
-    # Mon-Fri, 3:45 AM UTC (9:15 AM IST)
-    - cron: '45 3 * * 1-5'
-  workflow_dispatch: # Manual run button-er jonno
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 380 # ~6 hours 20 mins (market hours)
+    timeout-minutes: 350
 
     steps:
       - name: Checkout code
@@ -24,4 +23,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Run bot
-        run: python bot.py
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: python -u bot.py
