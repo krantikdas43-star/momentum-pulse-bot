@@ -3,13 +3,13 @@ import re
 import requests
 import feedparser
 import yfinance as yf
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 # ==========================================
 # TOMAR TELEGRAM DETAILS EKHANE BOSAO
 # ==========================================
 BOT_TOKEN = "9284890751:AAFSa0JpzAvAixGHrRMfFVGQTuakX695ge8"
-CHAT_ID = "9195921022"
+CHAT_ID = "T9195921022"
 
 # ==========================================
 # ALERT SETTINGS
@@ -17,6 +17,8 @@ CHAT_ID = "9195921022"
 MIN_MOVE_PERCENT = 1.0      # +1.0% ba tar beshi move korle momentum alert
 WATCH_WINDOW_MINUTES = 15   # 15 minute dhore monitor korbe
 CHECK_INTERVAL_SECONDS = 60 # Proti 60 second-e check korbe
+
+IST = timezone(timedelta(hours=5, minutes=30))
 
 # Free Indian Stock News RSS Feeds
 RSS_FEEDS = {
@@ -37,7 +39,7 @@ ORDER_KEYWORDS = [
     "crore contract", "cr contract", "awarded contract", "awarded order"
 ]
 
-# General Positive News Keywords (15-min +1% check)
+# General Positive News Keywords
 POSITIVE_KEYWORDS = [
     "profit jumps", "profit rises", "profit surges", "net profit up",
     "record sales", "record revenue", "strong q", "beats estimates",
@@ -73,6 +75,16 @@ STOCK_MAP = {
 
 seen_news = set()
 watchlist = {}
+
+
+def is_market_hours():
+    now_ist = datetime.now(IST)
+    # Monday=0, Friday=4, Saturday=5, Sunday=6
+    if now_ist.weekday() > 4:
+        return False
+    market_open = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+    market_close = now_ist.replace(hour=15, minute=30, second=0, microsecond=0)
+    return market_open <= now_ist <= market_close
 
 
 def send_telegram(message):
@@ -119,6 +131,8 @@ def is_positive_news(text):
 
 
 def scan_news():
+    market_open = is_market_hours()
+
     for source, url in RSS_FEEDS.items():
         try:
             feed = feedparser.parse(url)
@@ -130,11 +144,11 @@ def scan_news():
 
                 seen_news.add(title)
                 symbol = find_stock_symbol(title)
+                stock_display = symbol.replace(".NS", "") if symbol else "Check Headline"
+                short_news = (title[:180] + "...") if len(title) > 180 else title
 
-                # 1. INSTANT ORDER ALERT (No 1% wait)
+                # 1. INSTANT ORDER ALERT (Always instant, market open or closed)
                 if is_order_news(title):
-                    stock_display = symbol.replace(".NS", "") if symbol else "Check Headline"
-                    short_news = (title[:180] + "...") if len(title) > 180 else title
                     msg = (
                         f"📦 <b>NEW ORDER ALERT</b>\n\n"
                         f"<b>Stock:</b> {stock_display}\n"
@@ -146,24 +160,42 @@ def scan_news():
                     print(f"[ORDER ALERT SENT] {stock_display} | {short_news}")
                     continue
 
-                # 2. MOMENTUM WATCH (Requires +1.0% move in 15 mins)
-                if is_positive_news(title) and symbol and symbol not in watchlist:
-                    t0_price = get_live_price(symbol)
-                    if t0_price:
-                        watchlist[symbol] = {
-                            "t0_price": t0_price,
-                            "headline": title,
-                            "source": source,
-                            "link": link,
-                            "expires": datetime.now() + timedelta(minutes=WATCH_WINDOW_MINUTES)
-                        }
-                        print(f"[WATCHING] {symbol} @ ₹{t0_price:.2f} | {source}: {title}")
+                # 2. POSITIVE NEWS LOGIC
+                if is_positive_news(title):
+                    if market_open:
+                        # Trading hours: watch 15 mins for +1.0% move
+                        if symbol and symbol not in watchlist:
+                            t0_price = get_live_price(symbol)
+                            if t0_price:
+                                watchlist[symbol] = {
+                                    "t0_price": t0_price,
+                                    "headline": title,
+                                    "source": source,
+                                    "link": link,
+                                    "expires": datetime.now(IST) + timedelta(minutes=WATCH_WINDOW_MINUTES)
+                                }
+                                print(f"[WATCHING] {symbol} @ ₹{t0_price:.2f} | {source}: {title}")
+                    else:
+                        # After-market / Weekend: Send positive news directly
+                        msg = (
+                            f"📰 <b>AFTER-HOURS POSITIVE NEWS</b>\n\n"
+                            f"<b>Stock:</b> {stock_display}\n"
+                            f"<b>News:</b> {short_news}\n"
+                            f"<b>Source:</b> {source}\n"
+                            f"<a href='{link}'>Read More</a>"
+                        )
+                        send_telegram(msg)
+                        print(f"[AFTER-HOURS NEWS SENT] {stock_display} | {short_news}")
         except Exception as e:
             print(f"RSS error ({source}): {e}")
 
 
 def check_watchlist():
-    now = datetime.now()
+    if not is_market_hours():
+        watchlist.clear()
+        return
+
+    now = datetime.now(IST)
     to_remove = []
 
     for symbol, data in watchlist.items():
@@ -197,8 +229,9 @@ def check_watchlist():
 
 
 def main():
-    print("MomentumPulse Telegram Bot started!")
-    send_telegram("✅ <b>MomentumPulse Bot Active!</b>\nTracking:\n1. Instant Order Win Alerts\n2. Positive News +1.0% Move (15 mins)")
+    mode = "TRADING HOURS (1% Momentum + Orders)" if is_market_hours() else "AFTER-HOURS (Direct Positive News + Orders)"
+    print(f"MomentumPulse started in mode: {mode}")
+    send_telegram(f"✅ <b>MomentumPulse Bot Active!</b>\nMode: {mode}")
 
     while True:
         scan_news()
