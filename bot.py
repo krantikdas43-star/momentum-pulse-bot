@@ -1,4 +1,5 @@
 import time
+import os
 import re
 import requests
 import feedparser
@@ -8,8 +9,8 @@ from datetime import datetime, timedelta, timezone
 # ==========================================
 # TOMAR TELEGRAM DETAILS EKHANE BOSAO
 # ==========================================
-BOT_TOKEN = "9284890751:AAFSa0JpzAvAixGHrRMfFVGQTuakX695ge8"
-CHAT_ID = "9195921022"
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+CHAT_ID = os.environ["CHAT_ID"]
 
 # ==========================================
 # ALERT SETTINGS
