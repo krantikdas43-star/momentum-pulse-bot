@@ -14,7 +14,7 @@ CHAT_ID = "9195921022"
 # ==========================================
 # ALERT SETTINGS
 # ==========================================
-MIN_MOVE_PERCENT = 1.0      # +1.0% ba tar beshi move korle alert
+MIN_MOVE_PERCENT = 1.0      # +1.0% ba tar beshi move korle momentum alert
 WATCH_WINDOW_MINUTES = 15   # 15 minute dhore monitor korbe
 CHECK_INTERVAL_SECONDS = 60 # Proti 60 second-e check korbe
 
@@ -25,12 +25,20 @@ RSS_FEEDS = {
     "Livemint": "https://www.livemint.com/rss/markets",
     "Business Standard": "https://www.business-standard.com/rss/markets-106.rss",
     "CNBC-TV18": "https://www.cnbctv18.com/commonfeeds/v1/cne/rss/market.xml",
-    "Google News IN": "https://news.google.com/rss/search?q=NSE+OR+BSE+stock+surge+OR+order+win+OR+profit&hl=en-IN&gl=IN&ceid=IN:en",
+    "Google News IN": "https://news.google.com/rss/search?q=NSE+OR+BSE+stock+surge+OR+order+win+OR+contract+OR+profit&hl=en-IN&gl=IN&ceid=IN:en",
 }
 
-# Positive News Keywords
+# Instant Order Alert Keywords (NO 1% check needed)
+ORDER_KEYWORDS = [
+    "order win", "wins order", "bags order", "secures order", "receives order",
+    "received order", "work order", "purchase order", "letter of award", "loa",
+    "bags contract", "wins contract", "secures contract", "contract win",
+    "new order", "mega order", "order worth", "cr order", "crore order",
+    "crore contract", "cr contract", "awarded contract", "awarded order"
+]
+
+# General Positive News Keywords (15-min +1% check)
 POSITIVE_KEYWORDS = [
-    "order win", "bags order", "wins order", "secures order", "contract",
     "profit jumps", "profit rises", "profit surges", "net profit up",
     "record sales", "record revenue", "strong q", "beats estimates",
     "dividend", "bonus issue", "stock split", "buyback",
@@ -40,7 +48,6 @@ POSITIVE_KEYWORDS = [
 ]
 
 # Common Indian Stocks Mapping (Company Name -> NSE Symbol)
-# Ekhane aro stock name:symbol jog korte parbe
 STOCK_MAP = {
     "reliance": "RELIANCE.NS", "tcs": "TCS.NS", "infosys": "INFY.NS", "hdfc bank": "HDFCBANK.NS",
     "icici bank": "ICICIBANK.NS", "sbi": "SBIN.NS", "state bank": "SBIN.NS", "bharti airtel": "BHARTIARTL.NS",
@@ -55,11 +62,17 @@ STOCK_MAP = {
     "asian paints": "ASIANPAINT.NS", "ultratech": "ULTRACEMCO.NS", "zomato": "ZOMATO.NS",
     "swiggy": "SWIGGY.NS", "bel": "BEL.NS", "hal": "HAL.NS", "bhel": "BHEL.NS", "irctc": "IRCTC.NS",
     "rvnl": "RVNL.NS", "irfc": "IRFC.NS", "suzlon": "SUZLON.NS", "vedanta": "VEDL.NS",
-    "indigo": "INDIGO.NS", "trent": "TRENT.NS", "dixon": "DIXON.NS", "polycab": "POLYCAB.NS"
+    "indigo": "INDIGO.NS", "trent": "TRENT.NS", "dixon": "DIXON.NS", "polycab": "POLYCAB.NS",
+    "kec international": "KEC.NS", "kalpataru": "KPIL.NS", "nbcc": "NBCC.NS", "ircon": "IRCON.NS",
+    "rail tel": "RAILTEL.NS", "railtel": "RAILTEL.NS", "ncc": "NCC.NS", "ashoka buildcon": "ASHOKA.NS",
+    "dilip buildcon": "DBL.NS", "thermax": "THERMAX.NS", "cummins": "CUMMINSIND.NS", "siemens": "SIEMENS.NS",
+    "abb": "ABB.NS", "cg power": "CGPOWER.NS", "triveni turbine": "TRITURBINE.NS", "mazagon": "MAZDOCK.NS",
+    "cochin shipyard": "COCHINSHIP.NS", "garden reach": "GRSE.NS", "paras defence": "PARAS.NS",
+    "data patterns": "DATAPATTNS.NS", "zen tech": "ZENTEC.NS", "kaynes": "KAYNES.NS"
 }
 
 seen_news = set()
-watchlist = {}  # {symbol: {"t0_price": float, "headline": str, "source": str, "expires": datetime}}
+watchlist = {}
 
 
 def send_telegram(message):
@@ -95,6 +108,11 @@ def find_stock_symbol(text):
     return None
 
 
+def is_order_news(text):
+    text_lower = text.lower()
+    return any(kw in text_lower for kw in ORDER_KEYWORDS)
+
+
 def is_positive_news(text):
     text_lower = text.lower()
     return any(kw in text_lower for kw in POSITIVE_KEYWORDS)
@@ -105,27 +123,41 @@ def scan_news():
         try:
             feed = feedparser.parse(url)
             for entry in feed.entries[:10]:
-                title = entry.get("title", "")
+                title = entry.get("title", "").strip()
                 link = entry.get("link", "")
                 if not title or title in seen_news:
                     continue
 
                 seen_news.add(title)
+                symbol = find_stock_symbol(title)
 
-                if is_positive_news(title):
-                    symbol = find_stock_symbol(title)
-                    if symbol and symbol not in watchlist:
-                        t0_price = get_live_price(symbol)
-                        if t0_price:
-                            watchlist[symbol] = {
-                                "t0_price": t0_price,
-                                "headline": title,
-                                "source": source,
-                                "link": link,
-                                "added_at": datetime.now(),
-                                "expires": datetime.now() + timedelta(minutes=WATCH_WINDOW_MINUTES)
-                            }
-                            print(f"[WATCHING] {symbol} @ ₹{t0_price:.2f} | {source}: {title}")
+                # 1. INSTANT ORDER ALERT (No 1% wait)
+                if is_order_news(title):
+                    stock_display = symbol.replace(".NS", "") if symbol else "Check Headline"
+                    short_news = (title[:180] + "...") if len(title) > 180 else title
+                    msg = (
+                        f"📦 <b>NEW ORDER ALERT</b>\n\n"
+                        f"<b>Stock:</b> {stock_display}\n"
+                        f"<b>News:</b> {short_news}\n"
+                        f"<b>Source:</b> {source}\n"
+                        f"<a href='{link}'>Read More</a>"
+                    )
+                    send_telegram(msg)
+                    print(f"[ORDER ALERT SENT] {stock_display} | {short_news}")
+                    continue
+
+                # 2. MOMENTUM WATCH (Requires +1.0% move in 15 mins)
+                if is_positive_news(title) and symbol and symbol not in watchlist:
+                    t0_price = get_live_price(symbol)
+                    if t0_price:
+                        watchlist[symbol] = {
+                            "t0_price": t0_price,
+                            "headline": title,
+                            "source": source,
+                            "link": link,
+                            "expires": datetime.now() + timedelta(minutes=WATCH_WINDOW_MINUTES)
+                        }
+                        print(f"[WATCHING] {symbol} @ ₹{t0_price:.2f} | {source}: {title}")
         except Exception as e:
             print(f"RSS error ({source}): {e}")
 
@@ -166,7 +198,7 @@ def check_watchlist():
 
 def main():
     print("MomentumPulse Telegram Bot started!")
-    send_telegram("✅ <b>MomentumPulse Bot Active!</b>\nTracking free Indian stock news for +1.0% moves in 15 mins.")
+    send_telegram("✅ <b>MomentumPulse Bot Active!</b>\nTracking:\n1. Instant Order Win Alerts\n2. Positive News +1.0% Move (15 mins)")
 
     while True:
         scan_news()
