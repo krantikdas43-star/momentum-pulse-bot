@@ -1,6 +1,7 @@
 import time
 import os
 import re
+import calendar
 import requests
 import feedparser
 import yfinance as yf
@@ -20,6 +21,9 @@ WATCH_WINDOW_MINUTES = 15   # 15 minute dhore monitor korbe
 CHECK_INTERVAL_SECONDS = 60 # Proti 60 second-e check korbe
 
 IST = timezone(timedelta(hours=5, minutes=30))
+
+# Hard Cutoff: 1st January 2027, 00:00 IST er ager kono news asbena
+CUTOFF_DATE_IST = datetime(2027, 1, 1, 0, 0, 0, tzinfo=IST)
 
 # Free Indian Stock News RSS Feeds
 RSS_FEEDS = {
@@ -95,6 +99,39 @@ def is_market_hours():
     return market_open <= now_ist <= market_close
 
 
+def get_entry_pub_time_ist(entry):
+    """RSS entry theke publish timestamp (IST) ber kore."""
+    parsed = entry.get("published_parsed") or entry.get("updated_parsed")
+    if not parsed:
+        return None
+    utc_dt = datetime.fromtimestamp(calendar.timegm(parsed), tz=timezone.utc)
+    return utc_dt.astimezone(IST)
+
+
+def is_news_fresh_and_valid(entry):
+    """
+    Rule 1: 1st Jan 2027, 00:00 IST er ager kono news allow korbe na.
+    Rule 2: News publish howar por next day 9:00 AM IST er moddhe hote hobe.
+    """
+    pub_ist = get_entry_pub_time_ist(entry)
+    if not pub_ist:
+        return False, None
+
+    # Rule 1: Must be on or after 1st January 2027
+    if pub_ist < CUTOFF_DATE_IST:
+        return False, pub_ist
+
+    # Rule 2: Deadline is next day at 9:00 AM IST
+    next_day = pub_ist.date() + timedelta(days=1)
+    deadline_ist = datetime(next_day.year, next_day.month, next_day.day, 9, 0, 0, tzinfo=IST)
+    now_ist = datetime.now(IST)
+
+    if now_ist > deadline_ist:
+        return False, pub_ist
+
+    return True, pub_ist
+
+
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     payload = {
@@ -132,25 +169,20 @@ def extract_stock_name(title, symbol):
     if symbol:
         return symbol.replace(".NS", "")
 
-    # Remove publisher suffix like " - Business Standard"
     clean_title = re.split(r"\s+[-|]\s+", title)[0].strip()
 
-    # Pattern 1: "Shakti Pumps shares spike..."
     m1 = re.search(r"^([A-Z][A-Za-z0-9&.\s]{1,30}?)\s+(?:shares?|stocks?|bags?|wins?|secures?|receives?|jumps?|surges?|rallies?|hits?|gets?|falls?|slips?|soars?|zooms?)\b", clean_title)
     if m1:
         return m1.group(1).strip()
 
-    # Pattern 2: "drive Symbiotec Pharma 20% higher..."
     m2 = re.search(r"\b(?:drive|lift|push|boost|send|help)\s+([A-Z][A-Za-z0-9&.\s]{1,30}?)\s+(?:\d+%|\d+\s+per\s+cent|higher|up|to\s+new)", clean_title)
     if m2:
         return m2.group(1).strip()
 
-    # Pattern 3: First 2-3 capitalized words before a comma/colon
     m3 = re.search(r"^([A-Z][A-Za-z0-9&]+(?:\s+[A-Z][A-Za-z0-9&]+){0,2})[,:]", clean_title)
     if m3 and len(m3.group(1)) > 2:
         return m3.group(1).strip()
 
-    # Fallback: First 3 words of headline
     return " ".join(clean_title.split()[:3])
 
 
@@ -175,37 +207,42 @@ def scan_news():
     for source, url in RSS_FEEDS.items():
         try:
             feed = feedparser.parse(url)
-            for entry in feed.entries[:10]:
+            for entry in feed.entries[:15]:
                 title = entry.get("title", "").strip()
                 link = entry.get("link", "")
                 if not title or title in seen_news:
                     continue
 
+                # Strict Date Filter check (1 Jan 2027+ & before next day 9 AM IST)
+                is_valid, pub_ist = is_news_fresh_and_valid(entry)
+                if not is_valid:
+                    seen_news.add(title)
+                    continue
+
                 seen_news.add(title)
 
-                # Skip negative news (like cancelled orders)
                 if is_negative_news(title):
                     continue
 
                 symbol = find_stock_symbol(title)
                 stock_display = extract_stock_name(title, symbol)
                 short_news = (title[:180] + "...") if len(title) > 180 else title
+                time_str = pub_ist.strftime("%d %b, %I:%M %p")
 
-                # 1. INSTANT ORDER ALERT (Always instant, NO 1% wait)
+                # 1. INSTANT ORDER ALERT
                 if is_order_news(title):
                     msg = (
                         f"📦 <b>ORDER: {stock_display}</b>\n"
                         f"{short_news}\n"
-                        f"<a href='{link}'>Read More</a>"
+                        f"🕒 {time_str} IST | <a href='{link}'>Read More</a>"
                     )
                     send_telegram(msg)
-                    print(f"[ORDER ALERT SENT] {stock_display} | {short_news}")
+                    print(f"[ORDER SENT] {stock_display} ({time_str})")
                     continue
 
                 # 2. POSITIVE NEWS LOGIC
                 if is_positive_news(title):
                     if market_open:
-                        # Market hours: Watch 15 mins for +1.0% move
                         if symbol and symbol not in watchlist:
                             t0_price = get_live_price(symbol)
                             if t0_price:
@@ -214,18 +251,18 @@ def scan_news():
                                     "headline": title,
                                     "source": source,
                                     "link": link,
+                                    "time_str": time_str,
                                     "expires": datetime.now(IST) + timedelta(minutes=WATCH_WINDOW_MINUTES)
                                 }
-                                print(f"[WATCHING] {symbol} @ ₹{t0_price:.2f} | {source}: {title}")
+                                print(f"[WATCHING] {symbol} @ ₹{t0_price:.2f} | {time_str}")
                     else:
-                        # After-hours / Weekend: Direct short alert (NO 1% wait)
                         msg = (
                             f"📰 <b>{stock_display}</b>\n"
                             f"{short_news}\n"
-                            f"<a href='{link}'>Read More</a>"
+                            f"🕒 {time_str} IST | <a href='{link}'>Read More</a>"
                         )
                         send_telegram(msg)
-                        print(f"[AFTER-HOURS NEWS SENT] {stock_display} | {short_news}")
+                        print(f"[NEWS SENT] {stock_display} ({time_str})")
         except Exception as e:
             print(f"RSS error ({source}): {e}")
 
@@ -257,7 +294,7 @@ def check_watchlist():
                 f"<b>Stock:</b> {clean_sym}\n"
                 f"<b>T0 Price:</b> ₹{t0_price:.2f} → <b>Now:</b> ₹{current_price:.2f}\n"
                 f"<b>News:</b> {data['headline']}\n"
-                f"<a href='{data['link']}'>Read Full News</a>"
+                f"🕒 {data['time_str']} IST | <a href='{data['link']}'>Read Full News</a>"
             )
             send_telegram(msg)
             print(f"[ALERT SENT] {clean_sym} +{pct_move:.2f}%")
@@ -271,18 +308,22 @@ def main():
     mode = "TRADING HOURS (1% Momentum + Orders)" if is_market_hours() else "AFTER-HOURS (Direct Positive News + Orders)"
     print(f"MomentumPulse started in mode: {mode}")
 
-    # Startup check: Purono news skip kore nebe (no old spam!)
+    # Startup check: Purono news skip kore nebe
     for source, url in RSS_FEEDS.items():
         try:
             feed = feedparser.parse(url)
-            for entry in feed.entries[:10]:
+            for entry in feed.entries[:15]:
                 title = entry.get("title", "").strip()
                 if title:
                     seen_news.add(title)
         except Exception as e:
             print(f"Initial load error ({source}): {e}")
 
-    send_telegram(f"✅ <b>MomentumPulse Bot Active!</b>\nMode: {mode}\n(Old news skipped—only fresh alerts from now!)")
+    send_telegram(
+        f"✅ <b>MomentumPulse Bot Active!</b>\n"
+        f"Mode: {mode}\n"
+        f"Filter: Only 1 Jan 2027+ news (expires next day 9:00 AM IST)"
+    )
 
     while True:
         scan_news()
